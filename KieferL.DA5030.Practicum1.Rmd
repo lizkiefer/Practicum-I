@@ -1,0 +1,1060 @@
+---
+title: "Practicum I"
+subtitle: "DA5030 / kNN Classification"
+author: "Kiefer, Liz"
+date: "Spring 2026"
+output:
+  html_document:
+    df_print: paged
+
+---
+## Part A: Introduction 
+
+This project's goal is to build a predictive model using k Nearest Neighbors (kNN) to classify patients obesity levels based on the "ObesityLevel" column in the dataset. The model takes in patient features such as height, weight, physical activity levels, and other health and habits indicators to categorize individuals into appropriate obesity classifications. Through this analysis, we seek to identify the key factors associated with varying obesity levels and evaluate the model's predictive accuracy on new, unseen data. 
+
+## Part B: Loading Data
+
+In this section, we load our data into dataframes. We are working with two datasets: 
+1. a training data set for model training 
+2. a validation data set for testing model performance on new data
+
+```{r used.packages, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Used packages, they do not have to be called at the start of the project but it keeps tge paper organize
+library(dplyr)
+library(caret)
+library(class)
+library(gmodels)
+```
+
+Before we can check the data, we have to load it.
+
+```{r loading.csvs, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Loading data into dataframes training
+df.Data <- read.csv("https://s3.us-east-2.amazonaws.com/artificium.us/datasets/obesity-data-salted.csv", stringsAsFactors = FALSE)
+
+
+# Validation data
+df.unlabeledvalData <- read.csv("https://s3.us-east-2.amazonaws.com/artificium.us/datasets/obesity-validation-unlabeled.csv", stringsAsFactors = FALSE)
+
+head(df.Data, 3)
+head(df.unlabeledvalData, 3) 
+
+```
+
+The tables above provide a preview of the dataset structure and the types of variables we are working with. We have two datasets, df.data will be used to train, df.unlabeledvalData will be used to validate.
+
+## Part C: Data Inspection and Exploration
+
+We began by inspecting the dataset to identify variable types, the length of our dataset, how many features there are, and detect missing values. Addressing missing data is critical because kNN models cannot handle NA values well and require complete data, as well as removal of certain outliers for accurate distance calculations.
+
+```{r str.data, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Display the internal structure of the dataframe. I use this function to search the dataset because it sets it up as a sort of list and it is easier for me to see what features I am working with. 
+str(df.Data)
+
+```
+
+Our list shows us that we have columns with:
+
+- **Integer (int):**
+  - CaseID 
+  - Age 
+  - FV (Vegetables Consumptions)
+  - NumMeals 
+
+- **Numeric (num):**
+  - Height 
+  - Weight
+  - Water 
+  - PhysAct 
+  - TechUse 
+
+- **Character (chr) - Categorical:**
+  - Gender
+  - FamilyHistory 
+  - FHCF(High Caloric Food)
+  - Snacking
+  - Smoke
+  - Monitor
+  - Alcohol
+  - TransMode
+  - ObesityLevel (Target variable)
+
+```{r summary.data, echo = TRUE, message = FALSE, warning = FALSE}
+
+# This function summarizes the class and methods of the dataframe. I used it because I wanted to see the summary of the data on each column
+summary(df.Data)
+
+```
+
+Looking at our summary statistics shows potential outliers in several columns. For example, in the Age column, there is a notable gap between the third quartile and the maximum value, suggesting the presence of extreme values. 
+Same with the Weight column: it shows signs of outliers, with a maximum value well above the third quartile and the mean. 
+
+While the summary provides a count of NA values, this may be misleading, as it does not show empty values (""), which also represent missing data.
+We will have to look a bit deeper to see if we can find more missing data. 
+
+Summary: All in all, we have 18 features total: 8 numeric/integer features, 9 categorical features, and 1 identifier (CaseID).
+We can also detect by this very small snapshot of our data that we are missing data, which we will handle before we do any work with it.
+Above we can see the mathematical summary of each column that was numeric or an integer
+
+We will investigate all of the data but from a logical standpoint we can see that:
+
+ - Weight: Direct measure of body mass, and tells us the numeric value of what level of obesity a person has
+ - Height: Needed for understanding body composition of each data
+ - FamilyHistory: Genetic/familial patterns are obesity factors that affect peoples' weights
+ - PhysAct: Physical activity may directly impact weight management
+ - FHCF - Diet quality/calorie intake 
+ - FV - Healthy/unhealthy eating habits indicator
+ - Snacking: Additional calorie intake between meals
+ - NumMeals: Eating patterns may correlate with obesity
+ - TechUse: May be an indicator for sedentary behavior
+ - TransMode: Active (walking) vs sedentary (car) transportation
+ - Water: Hydration
+ - Smoke: unhealthy behaviors
+ - Alcohol: Calorie intake
+ - Age: metabolism may change with age
+ - Gender: May have some effect on weight gain
+ - Monitor: calorie tracking
+ 
+ - CaseID: Identifies the data 
+
+We will most likely find strong relationships among these features.
+
+Below, we take care of our missing values.
+
+```{r identifying.NAs,  echo = TRUE, message = FALSE, warning = FALSE}
+
+# First I need to turn empty spaces into NA so that it is easier to identify what columns have missing values and how many of them  
+df.Data[df.Data == ""] <- NA
+
+# Getting the columns names and printing which ones have NA values and how many. 
+cols <- colnames(df.Data)
+
+# I print them because I want to show the client where there was missing data
+for (c in cols) {
+  missing.rows <- which(is.na(df.Data[,c]))
+  
+  num.missing <- length(missing.rows)
+  if (num.missing > 0)
+    print(paste0("Column '", c, "' has ", 
+                 num.missing, " missing values"))
+}
+
+rows1 <- nrow(df.Data)
+
+```
+
+In this section, we first convert empty string values("") to NA to facilitate accurate counting and replacement of missing data.
+
+The output displays all columns containing missing values along with their respective counts. We have to choose an appropriate imputation strategy. 
+For this analysis, we will employ Random Imputation, a standard technique taught in data science courses. This method is straightforward to implement and can outperform simple mean, median, or mode imputation by preserving the original distribution of the data. While Random Imputation is considered somewhat naive, it serves our purpose of retaining as many observations as possible. Given that our dataset contains approximately `r rows1` rows and we anticipate removing outliers, maximizing data retention is important.
+
+```{r replacing.NAs, echo = TRUE, message = FALSE, warning = FALSE}
+
+# For columns that had missing values I chose to randomly select a value from the column and use it for our data. This is one of the options on how to deal with missing values from our reading. I chose Random Imputation, because it says that It’s a relatively easy method to implement and can be more accurate than mean/median/mode imputation. it also says that it is fairly naive but that is okay. It would only be a small percent of our data. It should not affect the model greatly. i also chose to make a whole new dataframe to keep the old one intact.
+
+df.no.missing <- df.Data %>%
+  mutate(across(
+    c(Weight,FamilyHistory, FHCF, Snacking, Smoke, Monitor, Alcohol, TransMode),
+    ~ifelse(is.na(.), sample(na.omit(.), sum(is.na(.)), replace = TRUE), .)
+  ))
+
+#Checking to see if there are any NA values, and also to use it for our client presentation below.
+check.NA <- sum(is.na(df.no.missing))
+
+```
+
+Above, we replace all NA values with randomly sampled data points from their respective columns. We then perform a sum check to verify that no missing values remain in the dataset. 
+The amount of NA data points remaining is: `r check.NA`
+
+**Visualizing Our Data!**
+
+We do exploratory visualization to identify which features show strong relationships with the target column, as well as with other columns. I decided to test all the other features against it to make sure they have any sort of relationship.
+
+
+Testing Age:
+```{r exploring.age , echo = TRUE, message = FALSE, warning = FALSE}
+# Made a histogram and a boxplot
+
+# a histogram to check for outliers and distribution
+hist(df.no.missing$Age,  main = "Participants Age distribution")
+
+# A boxplot to check mean median and quartiles
+boxplot(df.no.missing$Age, main = "Participants Age Boxplot")
+
+```
+
+The histogram and boxplot shows us a skewed distribution of age, which means there may be large outliers or that most of our data is mostly younger people. Age is a bit tricky in my opinion. In this data, age may or may not be important when compared to obesity levels. We will look at how they compare.
+
+```{r age.vs.ol, echo = TRUE, message = FALSE, warning = FALSE}
+
+# We decided to compare age vs obesity levels to decide if keeping the outliers is important. I do not think that keeping the outliers is important because age does not really seem to have a correlation of the older you are the more likely to be overweight or obese. The median seems to be really constant across all factors
+
+boxplot(Age ~ ObesityLevel, data = df.no.missing, 
+        main="Age vs Obesity Level Comparison")
+
+```
+
+To choose how age outliers should be taken care of, we compared age against obesity levels. The boxplot shows that age does not show a strong correlation with obesity levels. There is no clear pattern indicating that older individuals are more likely to be overweight or obese, and the median age remains consistent across all obesity categories. Based on this finding, we will remove Age outliers and include the cleaned Age variable during the model tuning process. We would like to compare age and weight. Maybe there is a relationship between a person's age and weight. 
+
+```{r age.vs.weight, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Checking age vs weight for correlation
+plot(df.no.missing$Age, df.no.missing$Weight,
+     main = "Relationship between Age and Weight",
+     xlab = "Age (years)",
+     ylab = "Weight (kg)",)
+
+```
+There does not seem to be a correlation between age and weight. 
+
+Now I will check the z-score for age. I want to see if there are significant outliers, which it does seem to have some major outliers.
+
+```{r checking.age.z.outliers , echo = TRUE, message = FALSE, warning = FALSE}
+
+# Fetching the mean and sd
+m.cal <- mean(df.no.missing$Age)
+sd.cal <- sd(df.no.missing$Age)
+
+## calculate z-score for column 'Age'
+z.Age <- abs((df.no.missing$Age - m.cal) /  sd.cal)
+outliers <- which((z.Age) > 3)
+
+## finding outliers
+rows.outliers <- which(z.Age > 3)
+
+#shows the lines that have outliers for the Height column.
+print(rows.outliers)
+
+```
+There are a few extreme outliers on the Age column. Those outliers on the upper right (z-scores around 4-6) are the older individuals in the dataset we identified earlier. For our data we only get rid of the outliers if we have to. 
+
+We will need to decide if we should keep the outliers or have a set cutoff for them. Age did not show a strong relationship with the obesity level, therefore this column will be put aside for our initial kNN training. 
+
+```{r comparing.height.vs.ol , echo = TRUE, message = FALSE, warning = FALSE}
+
+#histogram checking height
+hist(df.no.missing$Height,  main = "Participants Height distribution")
+
+```
+Distribution looks normal, we care more about outliers. Most people are in the range with the tallest bar. 
+Lets see the Weight and Obesity Level relationship
+
+Will need to do a z-test to check for outliers, but before we do that lets compare Height vs Obesity Levels.
+
+```{r olboxplot. , echo = TRUE, message = FALSE, warning = FALSE}
+
+# Boxplot checking obesity levels against Height
+boxplot(Height ~ ObesityLevel, data = df.no.missing, main="Height vs Obesity Level Comparison")
+
+```
+The relationship with height and Obesity level is similar across all the obesity types. Height alone does not correlate with the obesity levels, but what would happen if we test weight, and heights relationship? 
+
+I want to compare Weight and obesity level to check for a correlation before we continue testing height. 
+
+```{r Comparing.Weight.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+#boxplot checking weight
+boxplot(Weight ~ ObesityLevel, data = df.no.missing, main="Weight vs Obesity Level Comparison")
+
+```
+We still have outliers but there is a clear upwards trend. Even though our overweight describer should be the next level after the normal weight ones.
+This is understandable because weight is the numeric form to put a person in a category of obesity level. Let's compare Height and weight; I believe that height and weight should have a correlation as well. 
+
+Since height and weight are numeric variables, we need to use a test that shows us the p.value. We also need a test that does not care for distribution or outliers since we have not edited them. 
+We will use the Spearman's rank correlation rho. 
+It meets our standards of not having a normal distribution and will tell us the relationship between the two features. 
+
+```{r Comparing.Height.vs.Weight.cor, echo = TRUE, message = FALSE, warning = FALSE}
+
+#correlation test
+cor.test(df.Data$Weight, df.Data$Height, method = "spearman")
+
+```
+
+By looking at the p-value and the rho value, it shows us there is a moderate correlation between the two features. For the purpose of testing obesity levels, we will use both of these features in our kNN.
+
+Below we are testing the z-score and seeing which of the columns are above 3 z-score which would be 3 spaces away and thus too high of an outlier or below -3 which would mean the same as with 3.
+```{r height.z.score , echo = TRUE, message = FALSE, warning = FALSE}
+
+## calculate mean and standard deviation
+df.no.missing$Height.z <- (df.no.missing$Height - mean(df.no.missing$Height)) / sd(df.no.missing$Height)
+
+m.cal <- mean(df.no.missing$Height)
+sd.cal <- sd(df.no.missing$Height)
+
+## calculate z-score for column 'Age'
+z.Height <- abs((df.no.missing$Height - m.cal) /  sd.cal)
+
+
+## finding outliers
+rows.outliers <- which(z.Height > 3)
+
+#shows the lines that have outliers for the Height column.
+print(rows.outliers)
+```
+There are big outliers present that we will have to handle either by imputing them or remove them. We will make a decision after we finish exploring our data. 
+
+Below is a weight distribution histogram.
+```{r checking.oulier.weight, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Outliers present, but keeping them becuase this dataset is of real people age definetly has to stay 
+hist(df.no.missing$Weight,  main = "Participants Weight distribution")
+
+```
+
+This graph shows more distribution than anything else but it will show us a graphic picture of outliers, which helps visualize where the outliers are. We can see that there is a large one therefore we will check the z-score.
+
+```{r Comparing.Weight.z.score, echo = TRUE, message = FALSE, warning = FALSE}
+
+#checking the z score and
+m.cal <- mean(df.no.missing$Weight)
+sd.cal <- sd(df.no.missing$Weight)
+
+## calculate z-score for column 'Age'
+z.Weight <- abs((df.no.missing$Weight - m.cal) /  sd.cal)
+
+
+## find outliers
+rows.outliers <- which(z.Weight > 3)
+print(rows.outliers)
+
+```
+There are a couple of outliers that should be imputed or removed. Those numbers above are the column number in which those weight outliers are. 
+
+When considering checking family history's relationship with obesity, we believe family history is important because obesity could be linked genetically. 
+
+```{r Comparing.FamilyHist.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+#barplot to represent family history and how it correlates to obesity levels
+barplot(table(df.no.missing$FamilyHistory, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+There is a strong relationship between obesity and genetics.
+
+So far we have decided that Age will be on the back burner for at least the first few tunings of our model. We will use Height, Weight, and, Family History. 
+
+Lets look at the rest of our features.
+Starting with Frequent Consumption of High Caloric Foods
+
+```{r Comparing.Frequent.consumption.high.caloric.foods.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+#barplot to look at consumption
+barplot(table(df.no.missing$FHCF, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+There does not seem to be a strong correlation between yes and the obesity level. There might be a bit of a correlation. 
+
+
+```{r Comparing.snacking.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+# Higher obesity is more likely to snack "Sometimes", no strong relationship
+barplot(table(df.no.missing$Snacking, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+There seems to be a high sometimes within the overweight, and obesity levels but not enough of a relationship to strongly suggest we use it in our kNN model
+
+Smoking:
+```{r Comparing.Smoking.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+
+# barplot to check for the smoking and ol
+barplot(table(df.no.missing$Smoke, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+There does not seem to be a relationship. Most people do not smoke. 
+We will also not use smoking in our kNN model.
+
+
+Alcohol:
+```{r Comparing.Alcohol.vs.OL, echo = TRUE, message = FALSE, warning = FALSE}
+
+# barplot checking for alcohol vs ol
+barplot(table(df.no.missing$Alcohol, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+There does not seem to be relationship, the we are thinking about this visual analysis is that if we find any relationships, we explore them but otherwise we will prioritize features which are more likely to yield a higher accuracy percentage.
+
+Same with snacking: there is not enough of a relationship.
+
+```{r Comparing.TransMode.vs.OL , echo = TRUE, message = FALSE, warning = FALSE}
+
+# barplot checking for transportation mode vs ol
+barplot(table(df.no.missing$TransMode, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+The issue with public transport is that it depends on the area where the data was collected. If it was in a place where there is not enough public transport, the data would be different. It seems that where this data was collected most people have the access to public transport but it does not seem to affect obesity levels very strongly. Most people, it seems, no matter their obesity level, take public transit. 
+
+```{r comparing.phys, echo = TRUE, message = FALSE, warning = FALSE}
+
+# barplot checking for activity  vs ol
+boxplot(PhysAct ~ ObesityLevel, data=df.no.missing,
+        main="Activity Levels vs Obesity Level")
+
+```
+
+There's no clear relationship between physical activity and obesity level. Most of the amount per level is the same, as well as the median being very similar except for obesity type 3. 
+We are thinking that this feature might be a bit interesting. 
+We can check out the mean, median, and standard deviation by obesity level. Maybe this will give a better picture of what is happening with it.
+
+```{r mean.phys.act, echo = TRUE, message = FALSE, warning = FALSE}
+
+#checking the mean, median, and sd per obesity level to check what may be happening with this feature.
+df.no.missing %>%
+  group_by(ObesityLevel) %>%
+  summarise(
+    mean.act = mean(PhysAct),
+    median.act = median(PhysAct),
+    sd.act = sd(PhysAct),
+    count = n()
+  )
+
+```
+
+The physical activity levels seem to be the similar for all groups of obesity levels. This feature does not seem to impact the obesity levels much. 
+
+```{r water.com, echo = TRUE, message = FALSE, warning = FALSE}
+
+# comparing water consumption and ol 
+boxplot(Water ~ ObesityLevel, data = df.no.missing,
+        main="Water Consumption vs Obesity Level")
+
+# looking at the mean, median, and sd
+df.no.missing %>%
+  group_by(ObesityLevel) %>%
+  summarise(
+    mean.wa = mean(Water),
+    median.wa = median(Water),
+    sd.wa = sd(Water),
+    count = n()
+  )
+
+```
+
+The same is happening with the water habit feature. There is not really a lot of difference across the levels. This means to me that the water habit does not affect obesity levels much. 
+
+
+```{r Comp.nummeals, echo = TRUE, message = FALSE, warning = FALSE}
+
+# comparing number of meals per day and ol 
+boxplot(NumMeals ~ ObesityLevel, data=df.no.missing,
+        main="Water Consumption vs Obesity Level")
+
+# looking at the mean, median, and sd
+df.no.missing %>%
+  group_by(ObesityLevel) %>%
+  summarise(
+    mean.nm = mean(NumMeals),
+    median.nm = median(NumMeals),
+    sd.nm = sd(NumMeals),
+    count = n()
+  )
+
+```
+
+The median for all is the same. This leads me to believe that maybe the scale to what the water is being measured with is not great or maybe most people in this data have very similar water consumption habits. The distributions overlaps but it is not strong enough to say there is some type of relationship with the obesity levels.
+
+
+```{r Comp.gender, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Checking gender with barplot
+barplot(table(df.no.missing$Gender, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+There seems to be something happening between obesity levels type 2 and obesity levels type 3 but the gender distribution varies from obesity level to obesity level. There is not clearly one gender that is more likely to have a certain obesity level.
+
+```{r famhist.comp, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Checking fam hist with barplot
+barplot(table(df.no.missing$FamilyHistory, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+With this feature I believe a better tracking system would be to check the amount of claories peoplke are consuming because if we compare that to the activity levels, there may be some type of correlation
+
+```{r monitor.comp, echo = TRUE, message = FALSE, warning = FALSE}
+
+# comparing caloric monitoring vs ol 
+barplot(table(df.no.missing$Monitor, df.no.missing$ObesityLevel),
+        beside = TRUE, legend = TRUE)
+
+```
+
+There is a clear pattern here for family history. If we observe it from insufficient weight, to overweight, to obesity type. There is a clear increase on the "yes"s as the levels of obesity go up so does the "Yes, my family has a history of obesity". 
+
+We can see that:
+Insufficient Weight and Normal Weight is balanced, very similar to each other on the no's and the yes's
+
+Then we reach a higher weight level and: 
+Overweight Level 1 and Overweight Level 2 have around above 50% chance of having family history
+
+The higher the obesity level the lower the no's are: 
+Obesity Type 1 is around 10 no, which is very low, and around 320 yes, very high, which means that over 80% have a family history of obesity!
+Obesity Type 1,2, 3 is around 5 no extreme low, around 295 yes which means there is also above an 80% chance that these people have family history!
+
+The percentages above are rounded per what its seen on the graph. The percentages were not worked out mathematically.
+
+Now that we have looked at our data and seen the relationships we can move on to taking care of the outliers and shape our data for training our kNN
+
+## Part D: Shape Data for kNN
+
+KNN requires a specific shape for its predictor features 
+All features that are used must be numeric, no characters, 
+The must all be scaled the same 
+All na's and outlier values that skew the data  must be gone
+
+So far we have taken care of our na values, and are about to work on the rest
+
+We chose to use the median to impute into the outliers that are present. 
+
+```{r outliers, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Gettign the numeric columns
+numeric.cols. <- names(df.no.missing)[sapply(df.no.missing, is.numeric)]
+
+# Replacing the columns with z score larger than 3 or below -3
+for (col in numeric.cols.) {
+  z.score <- (df.no.missing[[col]] - mean(df.no.missing[[col]])) / sd(df.no.missing[[col]]) 
+  # I do the z.score again because I did not do it for all the numeric features. This way it replaces even the ones that I did not catch
+  df.no.missing[[col]][abs(z.score) > 3] <- median(df.no.missing[[col]])
+  n.outliers <- sum(abs(z.score) > 3)}
+
+```
+
+In the code above we look at the numbers for every single numeric column and if they are above 3 sd points or below -3 sd points they will get replaced with the median for that column. 
+This was chosen in this fashion because if they get replaced with the median there is a higher chance of not being replaced with another outlier, and since we are trying to keep as much of the data as possible we thought this was the best option.
+
+Below we begin encoding our character columns. They have to be encoded because all columns must be numeric. 
+
+For this section where we have yes/no and male/female, we are using a one-hot encoding mechanism. 
+This mechanism will allow us to have either a 0 where there is a no or opposite gender and a 1 where there is. In other words it denotes the values taken on by categorical features.
+
+```{r encode.one.hot , echo = TRUE, message = FALSE, warning = FALSE}
+
+# One-Hot encoding for the  female/male and yes/no
+
+# Gender
+
+df.no.missing$Gender <- as.factor(df.no.missing$Gender)
+
+df.no.missing$Gender.fem  <- 0
+df.no.missing$Gender.mal <- 0
+
+df.no.missing$Gender.fem   <- ifelse(df.no.missing$Gender == "Female", 1, 0)
+df.no.missing$Gender.mal  <- ifelse(df.no.missing$Gender == "Male", 1, 0)
+
+# Family History 
+
+df.no.missing$FamilyHistory <- as.factor(df.no.missing$FamilyHistory)
+
+df.no.missing$famhist.yes  <- 0
+df.no.missing$famhist.no <- 0
+
+df.no.missing$famhist.yes   <- ifelse(df.no.missing$FamilyHistory == "yes", 1, 0)
+df.no.missing$famhist.no  <- ifelse(df.no.missing$FamilyHistory == "no", 1, 0)
+
+
+# FHCF
+
+df.no.missing$FHCF <- as.factor(df.no.missing$FHCF)
+
+df.no.missing$FHCF.yes  <- 0
+df.no.missing$FHCF.no <- 0
+
+df.no.missing$FHCF.yes   <- ifelse(df.no.missing$FHCF == "yes", 1, 0)
+df.no.missing$FHCF.no  <- ifelse(df.no.missing$FHCF == "no", 1, 0)
+
+# Smoke
+
+df.no.missing$Smoke <- as.factor(df.no.missing$Smoke)
+
+df.no.missing$Smoke.yes  <- 0
+df.no.missing$Smoke.no <- 0
+
+df.no.missing$Smoke.yes   <- ifelse(df.no.missing$Smoke == "yes", 1, 0)
+df.no.missing$Smoke.no  <- ifelse(df.no.missing$Smoke == "no", 1, 0)
+
+# Monitor
+
+df.no.missing$Monitor <- as.factor(df.no.missing$Monitor)
+
+df.no.missing$Monitor.yes  <- 0
+df.no.missing$Monitor.no <- 0
+
+df.no.missing$Monitor.yes   <- ifelse(df.no.missing$Monitor == "yes", 1, 0)
+df.no.missing$Monitor.no  <- ifelse(df.no.missing$Monitor == "no", 1, 0)
+
+
+```
+
+
+For the  columns that have 2 or more different caategories such as "sometimes", "never", "always" and such we use frequency encoding, which also helps us turn our character variables into a numeric variable.
+Frequency Encoding is a technique that replaces categorical values with their occurrence frequencies in the dataset. 
+
+```{r encode.freq , echo = TRUE, message = FALSE, warning = FALSE}
+
+# Frequency encoding
+
+#Snacking
+
+freq <- as.factor(df.no.missing$Snacking)
+levels(freq)
+
+n <- nrow(df.no.missing)
+
+always.count <- length(which(df.no.missing$Snacking == "Always"))
+fre.count <- length(which(df.no.missing$Snacking == "Frequently"))
+no.count <- length(which(df.no.missing$Snacking == "no"))
+some.count <- length(which(df.no.missing$Snacking == "Sometimes"))
+
+ac <- always.count / n
+fc <- fre.count / n
+nc <- no.count / n
+sc <- some.count / n
+
+df.no.missing[which(df.no.missing$Snacking == "Always"),]$Snacking <- ac
+df.no.missing[which(df.no.missing$Snacking == "Frequently"),]$Snacking <- fc
+df.no.missing[which(df.no.missing$Snacking == "no"),]$Snacking <- nc
+df.no.missing[which(df.no.missing$Snacking == "Sometimes"),]$Snacking <- sc
+
+#Alcohol
+
+freq <- as.factor(df.no.missing$Alcohol)
+levels(freq)
+
+n <- nrow(df.no.missing)
+
+always.count <- length(which(df.no.missing$Alcohol == "Always"))
+fre.count <- length(which(df.no.missing$Alcohol == "Frequently"))
+no.count <- length(which(df.no.missing$Alcohol == "no"))
+some.count <- length(which(df.no.missing$Alcohol == "Sometimes"))
+
+ac <- always.count / n
+fc <- fre.count / n
+nc <- no.count / n
+sc <- some.count / n
+
+df.no.missing[which(df.no.missing$Alcohol == "Always"),]$Alcohol <- ac
+df.no.missing[which(df.no.missing$Alcohol == "Frequently"),]$Alcohol <- fc
+df.no.missing[which(df.no.missing$Alcohol == "no"),]$Alcohol <- nc
+df.no.missing[which(df.no.missing$Alcohol == "Sometimes"),]$Alcohol <- sc
+
+#Transportation 
+
+freq <- as.factor(df.no.missing$TransMode)
+levels(freq)
+
+n <- nrow(df.no.missing)
+
+public.count <- length(which(df.no.missing$TransMode == "Public_Transportation"))
+walk.count <- length(which(df.no.missing$TransMode == "Walking"))
+motor.count <- length(which(df.no.missing$TransMode == "Motorbike"))
+auto.count <- length(which(df.no.missing$TransMode == "Automobile"))
+bike.count <- length(which(df.no.missing$TransMode == "Bike"))
+
+pt <- public.count / n
+wc <- walk.count / n
+mb <- motor.count / n
+ac <- auto.count / n
+bc <- bike.count / n
+
+df.no.missing[which(df.no.missing$TransMode == "Public_Transportation"),]$TransMode <- pt
+df.no.missing[which(df.no.missing$TransMode == "Walking"),]$TransMode <- wc
+df.no.missing[which(df.no.missing$TransMode == "Motorbike"),]$TransMode <- mb
+df.no.missing[which(df.no.missing$TransMode == "Automobile"),]$TransMode <- ac
+df.no.missing[which(df.no.missing$TransMode == "Bike"),]$TransMode <- bc
+
+```
+
+
+Below we take all our numeric values and scale them by their z-score. We had a choice between min-max or z-score, and since we have been using the z-score the most, I decided to stick to it and use it in this section as well. 
+This will help us achieve our shaping goal of standardizing all of our numeric columns, which at this point should be all of the ones we will use for training our model. 
+
+```{r standarized.numerics, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Scaling of all numeric data
+df.no.missing$Age = (df.no.missing$Age - mean(df.no.missing$Age)) / sd(df.no.missing$Age)
+
+df.no.missing$Height = (df.no.missing$Height - mean(df.no.missing$Height)) / sd(df.no.missing$Height)
+
+df.no.missing$Weight = (df.no.missing$Weight - mean(df.no.missing$Weight)) / sd(df.no.missing$Weight)
+
+df.no.missing$FV = (df.no.missing$FV - mean(df.no.missing$FV)) / sd(df.no.missing$FV)
+
+df.no.missing$NumMeals = (df.no.missing$NumMeals - mean(df.no.missing$NumMeals)) / sd(df.no.missing$NumMeals)
+
+df.no.missing$Water = (df.no.missing$Water - mean(df.no.missing$Water)) / sd(df.no.missing$Water)
+
+df.no.missing$PhysAct = (df.no.missing$PhysAct - mean(df.no.missing$PhysAct)) / sd(df.no.missing$PhysAct)
+
+df.no.missing$TechUse = (df.no.missing$Water - mean(df.no.missing$Water)) / sd(df.no.missing$Water)
+
+df.no.missing$Snacking <- as.numeric(df.no.missing$Snacking)                  
+df.no.missing$Snacking = (df.no.missing$Snacking - mean(df.no.missing$Snacking)) / sd(df.no.missing$Snacking)
+
+df.no.missing$Alcohol <- as.numeric(df.no.missing$Alcohol)    
+df.no.missing$Alcohol = (df.no.missing$Alcohol - mean(df.no.missing$Alcohol)) / sd(df.no.missing$Alcohol)
+
+
+df.no.missing$TransMode <- as.numeric(df.no.missing$TransMode)
+df.no.missing$TransMode = (df.no.missing$TransMode - mean(df.no.missing$TransMode)) / sd(df.no.missing$TransMode)
+
+
+df.no.missing$famhist.yes = (df.no.missing$famhist.yes - mean(df.no.missing$famhist.yes)) / sd(df.no.missing$famhist.yes)
+df.no.missing$famhist.no = (df.no.missing$famhist.no - mean(df.no.missing$famhist.no)) / sd(df.no.missing$famhist.no)
+
+df.no.missing$FHCF.yes = (df.no.missing$FHCF.yes - mean(df.no.missing$FHCF.yes)) / sd(df.no.missing$FHCF.yes)
+df.no.missing$FHCF.no = (df.no.missing$FHCF.no - mean(df.no.missing$FHCF.no)) / sd(df.no.missing$FHCF.no)
+
+df.no.missing$Smoke.yes = (df.no.missing$Smoke.yes - mean(df.no.missing$Smoke.yes)) / sd(df.no.missing$Smoke.yes)
+df.no.missing$Smoke.no = (df.no.missing$Smoke.no - mean(df.no.missing$Smoke.no)) / sd(df.no.missing$Smoke.no)
+
+df.no.missing$Monitor.yes = (df.no.missing$Monitor.yes - mean(df.no.missing$Monitor.yes)) / sd(df.no.missing$Monitor.yes)
+df.no.missing$Monitor.no = (df.no.missing$Monitor.no - mean(df.no.missing$Monitor.no)) / sd(df.no.missing$Monitor.no)
+
+df.no.missing$Gender.fem = (df.no.missing$Gender.fem - mean(df.no.missing$Gender.fem)) / sd(df.no.missing$Gender.fem)
+df.no.missing$Gender.mal = (df.no.missing$Gender.mal - mean(df.no.missing$Gender.mal)) / sd(df.no.missing$Gender.mal)
+
+```
+
+Now we split the data into training and validation while keeping class balance in mind.
+
+I thought about how to make this part easier for me when it came to testing and I decided that I would make 3 different training sets.
+A: a training set with all the feature columns
+B: a training set with only half the features, with features I believe would influence obesity levels the most, and 
+C: a training set with only 3 features: weight, height, and family history
+
+```{r trainset.setup.A, echo = TRUE, message = FALSE, warning = FALSE}
+
+# I put them into a new dataframe to clean our df of columns with characteristics on them
+
+df.encoded.A <- df.no.missing[, c("Age", "Height", "Weight", "FV", "NumMeals", "Snacking", "Water", "PhysAct", "TechUse", "Alcohol", "TransMode", "Gender.fem", "Gender.mal", "Monitor.yes", "Monitor.no", "Smoke.yes", "Smoke.no", "FHCF.yes", "FHCF.no", "famhist.yes", "famhist.no", "ObesityLevel")]
+
+df.encoded.A$ObesityLevel <- as.factor(df.encoded.A$ObesityLevel)
+
+set.seed(825)
+
+indxTrain <- createDataPartition(1:nrow(df.encoded.A), p = 0.8, list = FALSE)
+df.train.A <- df.encoded.A[indxTrain,]
+df.val.A <- df.encoded.A[-indxTrain,]
+
+dim(df.train.A)
+dim(df.val.A)
+dim(df.encoded.A)
+
+```
+
+These are our data counts for 
+the training dataset
+the validation (from the training) dataset
+and the original dataset  
+What this tells us is how much of the data was allocated for each dataframe
+and how many columns each one has 
+
+```{r trainset.setup.B, echo = TRUE, message = FALSE, warning = FALSE}
+
+# I put them into a new dataframe to clean our df of columns with characteristics on them
+
+df.encoded.B <- df.no.missing[, c("Age", "Height", "Weight", "FV", "Snacking", "Water", "PhysAct", "Gender.fem", "Gender.mal", "FHCF.yes", "FHCF.no", "famhist.yes", "famhist.no", "ObesityLevel")]
+
+df.encoded.B$ObesityLevel <- as.factor(df.encoded.B$ObesityLevel)
+
+set.seed(825)
+
+indxTrain <- createDataPartition(1:nrow(df.encoded.B), p = 0.8, list = FALSE)
+df.train.B <- df.encoded.B[indxTrain,]
+df.val.B <- df.encoded.B[-indxTrain,]
+
+dim(df.train.B)
+dim(df.val.B)
+dim(df.encoded.B)
+
+```
+These are our data counts for 
+the training dataset
+the validation (from the training) dataset
+and the original dataset  
+What this tells us is how much of the data was allocated for each dataframe
+and how many columns each one has 
+
+```{r trainset.setup.C, echo = TRUE, message = FALSE, warning = FALSE}
+
+# I put them into a new dataframe to clean our df of columns with characteristics on them
+
+df.encoded.C <- df.no.missing[, c("Age", "Height", "Weight", "famhist.yes", "famhist.no", "ObesityLevel")]
+
+df.encoded.C$ObesityLevel <- as.factor(df.encoded.C$ObesityLevel)
+
+set.seed(825)
+
+indxTrain <- createDataPartition(1:nrow(df.encoded.C), p = 0.8, list = FALSE)
+df.train.C <- df.encoded.C[indxTrain,]
+df.val.C <- df.encoded.C[-indxTrain,]
+
+dim(df.train.C)
+dim(df.val.C)
+dim(df.encoded.C)
+
+```
+
+These are our data counts for 
+the training dataset
+the validation (from the training) dataset
+and the original dataset  
+What this tells us is how much of the data was allocated for each dataframe
+and how many columns each one has 
+
+```{r trainset.setup.D, echo = TRUE, message = FALSE, warning = FALSE}
+
+# I put them into a new dataframe to clean our df of columns with characteristics on them
+
+df.encoded.D <- df.no.missing[, c("Height", "Weight", "famhist.yes", "famhist.no", "ObesityLevel")]
+
+df.encoded.D$ObesityLevel <- as.factor(df.encoded.D$ObesityLevel)
+
+set.seed(825)
+
+indxTrain <- createDataPartition(1:nrow(df.encoded.D), p = 0.8, list = FALSE)
+df.train.D <- df.encoded.D[indxTrain,]
+df.val.D <- df.encoded.D[-indxTrain,]
+
+dim(df.train.D)
+dim(df.val.D)
+dim(df.encoded.D)
+
+```
+These are our data counts for 
+the training dataset
+the validation (from the training) dataset
+and the original dataset  
+What this tells us is how much of the data was allocated for each dataframe
+and how many columns each one has 
+
+## Part E Train a kNN Model
+
+What we are doing now is seeing which training set will work well with our model and finding which K to use
+```{r A.choosing.K, echo = TRUE, message = FALSE, warning = FALSE}
+
+k.values.A <- round(sqrt(nrow(df.train.D)))
+for (k.val.A in k.values.A) {
+model.A <- knn(
+    train = df.train.A[, -which(names(df.train.A) == "ObesityLevel")],
+    test = df.val.A[,   -which(names(df.val.A)   == "ObesityLevel")],
+    cl = df.train.A$ObesityLevel,
+    k = k.val.A)
+}
+
+confusiontable.A <- CrossTable(x = df.val.A$ObesityLevel, y = model.A)
+
+accuracy.A <- mean(model.A == df.val.A$ObesityLevel)
+cat("Accuracy: ", accuracy.A * 100,"%")
+
+cat("The best K value: ", k.val.A)
+
+```
+Our overall accuracy is low. I went back and did the math by hand because I thought maybe I had made a mistake coding for our accuracy. It turns out this is our true accuracy with all the feature columns. 
+We do have a couple of high accuracies but overall I feel it is too low. 
+
+Lets try with the k being 40 but less feature columns.
+```{r B.choosing.K, echo = TRUE, message = FALSE, warning = FALSE}
+
+k.values.B <- sqrt(nrow(df.train.B))
+model.B <- knn(
+    train = df.train.B[, -which(names(df.train.B) == "ObesityLevel")],
+    test = df.val.B[,   -which(names(df.val.B)   == "ObesityLevel")],
+    cl = df.train.B$ObesityLevel,
+    k = 40)
+
+confusiontable <- CrossTable(x = df.val.B$ObesityLevel, y = model.B)
+
+accuracy.B <- mean(model.B == df.val.B$ObesityLevel)
+cat("Accuracy: ", accuracy.B * 100,"%")
+
+```
+Accuracy remains low overall. Individual classes seem fine, but I still want to attempt to raise the accuracy. Using fewer columns will be the next strategy to test. 
+
+```{r C.choosing.K, echo = TRUE, message = FALSE, warning = FALSE}
+
+model.C <- knn(
+    train = df.train.C[, -which(names(df.train.C) == "ObesityLevel")],
+    test = df.val.C[,   -which(names(df.val.C)   == "ObesityLevel")],
+    cl = df.train.C$ObesityLevel,
+    k = 40)
+
+confusiontable <- CrossTable(x = df.val.C$ObesityLevel, y = model.C)
+
+accuracy.C <- mean(model.C == df.val.C$ObesityLevel)
+cat("Accuracy: ", accuracy.C * 100,"%")
+
+```
+Accuracy has gone up. This might be as good as I could get it with my current skills and understanding but I want to try one more with the fewest amount of columns we feel comfortable with.
+
+
+```{r D.choosing.K, echo = TRUE, message = FALSE, warning = FALSE}
+
+k.values.D <- round(sqrt(nrow(df.train.D)))
+for (k.val.D in k.values.D) {
+model.D <- knn(
+    train = df.train.D[, -which(names(df.train.D) == "ObesityLevel")],
+    test = df.val.D[,   -which(names(df.val.D)   == "ObesityLevel")],
+    cl = df.train.D$ObesityLevel,
+    k = k.val.D)
+}
+
+confusiontable <- CrossTable(x = df.val.D$ObesityLevel, y = model.D)
+
+accuracy.D <- mean(model.D == df.val.D$ObesityLevel)
+cat("Accuracy: ", accuracy.D * 100,"%")
+
+cat("The best K value: ", k.val.D)
+
+# Continues to say that the best value for K is 40 so we will use 40 on our model which will gives us around 81 percent hopefully 
+
+model.D <- knn(
+    train = df.train.D[, -which(names(df.train.D) == "ObesityLevel")],
+    test = df.val.D[,   -which(names(df.val.D)   == "ObesityLevel")],
+    cl = df.train.D$ObesityLevel,
+    k = 40)
+
+confusiontable <- CrossTable(x = df.val.D$ObesityLevel, y = model.D)
+
+accuracy.D <- mean(model.D == df.val.D$ObesityLevel)
+cat("Accuracy: ", accuracy.C * 100,"%")
+
+```
+I find it very interesting that our accuracy is low when we test with this data set of k for the amount of rows but when we test using k = 40 it continues to give us a 75% 
+I will take the 75% and use it for this assignment. 
+
+Decided to go with with our model.D
+
+## Part G  Validating Model
+
+First we have to prepare the data for our unlabeled dataset, we do processing the same way we did for our chosen dataset df.encoded.D 
+Replacing the NA's
+
+```{r outliers.NAs, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Setting up our unlabeled data frame
+# Replace all NAs
+df.no.missing2 <- df.unlabeledvalData %>%
+  mutate(across(
+    where(~any(is.na(.))),
+    ~ifelse(is.na(.), sample(na.omit(.), sum(is.na(.)), replace = TRUE), .)))
+
+# Replacing outliers 
+
+df.no.missing2 <- df.no.missing2 %>%
+  mutate(across(
+    where(is.numeric),
+    ~{z.scores <- abs(scale(.))
+      median.val <- median(.)
+      ifelse(z.scores > 3, median.val, .)
+      }
+    ))
+
+
+```
+
+Encoding the character columns
+
+```{r encoding, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Encoding, I only encoded the column we are using for this project
+
+# One-Hot
+
+# Family History 
+
+df.no.missing2$FamilyHistory <- as.factor(df.no.missing2$FamilyHistory)
+
+df.no.missing2$famhist.yes  <- 0
+df.no.missing2$famhist.no <- 0
+
+df.no.missing2$famhist.yes   <- ifelse(df.no.missing2$FamilyHistory == "yes", 1, 0)
+df.no.missing2$famhist.no  <- ifelse(df.no.missing2$FamilyHistory == "no", 1, 0)
+
+# Frequency encoding
+
+#Snacking
+
+freq <- as.factor(df.no.missing2$Snacking)
+levels(freq)
+
+n <- nrow(df.no.missing2)
+
+always.count <- length(which(df.no.missing2$Snacking == "Always"))
+fre.count <- length(which(df.no.missing2$Snacking == "Frequently"))
+no.count <- length(which(df.no.missing2$Snacking == "no"))
+some.count <- length(which(df.no.missing2$Snacking == "Sometimes"))
+
+ac <- always.count / n
+fc <- fre.count / n
+nc <- no.count / n
+sc <- some.count / n
+
+df.no.missing2[which(df.no.missing2$Snacking == "Always"),]$Snacking <- ac
+df.no.missing2[which(df.no.missing2$Snacking == "Frequently"),]$Snacking <- fc
+df.no.missing2[which(df.no.missing2$Snacking == "no"),]$Snacking <- nc
+df.no.missing2[which(df.no.missing2$Snacking == "Sometimes"),]$Snacking <- sc
+
+
+```
+
+Scaling the columns we are using 
+
+```{r scaling, echo = TRUE, message = FALSE, warning = FALSE}
+
+# Scaling the columns I chose to use
+
+df.no.missing2$Height = (df.no.missing2$Height - mean(df.no.missing2$Height)) / sd(df.no.missing2$Height)
+
+df.no.missing2$Weight = (df.no.missing2$Weight - mean(df.no.missing2$Weight)) / sd(df.no.missing2$Weight)
+
+df.no.missing2$famhist.yes = (df.no.missing2$famhist.yes - mean(df.no.missing2$famhist.yes)) / sd(df.no.missing2$famhist.yes)
+df.no.missing2$famhist.no = (df.no.missing2$famhist.no - mean(df.no.missing2$famhist.no)) / sd(df.no.missing2$famhist.no)
+
+df.encoded2 <- df.no.missing2[, c("Height", "Weight", "famhist.yes", "famhist.no")]
+
+mean(model.D == df.encoded2$ObesityLevel)
+
+```
+
+and using our dataset to make a prediction, using our K = `r k.val.D`
+we will write this prediction into a dataframe and from there into a csv file that will help us check our prediction percentage. 
+
+```{r predictions, echo = TRUE, message = FALSE, warning = FALSE}
+
+pred <- knn(
+  train = df.train.D %>% select(-ObesityLevel),
+  test = df.encoded2,  
+  cl = df.train.D$ObesityLevel,
+  k = 40
+)
+
+df.preds <- data.frame(
+  CaseID = df.no.missing2$CaseID,  
+  ObesityLevel = as.character(pred)
+)
+
+head(df.preds,3)
+
+write.csv(df.preds, "KieferL-Predictions-DA5030-Sp26.csv ")
+```
+We check that our dataframe look good and save it to a csv file
+
+Thank you 
+Liz Kiefer
